@@ -1,0 +1,747 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PRR — GitHub PR Reviewer</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #388bfd;
+      --green: #3fb950;
+      --red: #f85149;
+      --yellow: #d29922;
+    }
+
+    body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 14px; line-height: 1.5; }
+
+    /* Layout */
+    .app { display: flex; flex-direction: column; height: 100vh; }
+    header { background: var(--surface); border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; align-items: center; gap: 16px; }
+    header h1 { font-size: 16px; font-weight: 600; }
+    header .subtitle { color: var(--muted); font-size: 13px; }
+    .tabs { display: flex; border-bottom: 1px solid var(--border); background: var(--surface); padding: 0 24px; }
+    .tab { padding: 10px 16px; cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent; font-size: 13px; font-weight: 500; transition: color .15s; }
+    .tab:hover { color: var(--text); }
+    .tab.active { color: var(--text); border-bottom-color: var(--accent); }
+    .content { flex: 1; overflow: hidden; display: flex; }
+    .panel { flex: 1; overflow-y: auto; padding: 24px; display: none; }
+    .panel.active { display: block; }
+
+    /* Toolbar */
+    .toolbar { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+    .toolbar button { background: var(--accent); color: #fff; border: none; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; }
+    .toolbar button:hover { opacity: .85; }
+    .loading { color: var(--muted); padding: 24px 0; text-align: center; }
+    .error-msg { color: var(--red); padding: 12px; background: rgba(248,81,73,.1); border: 1px solid rgba(248,81,73,.3); border-radius: 6px; margin-bottom: 16px; }
+
+    /* PR table */
+    table { width: 100%; border-collapse: collapse; }
+    th { text-align: left; padding: 8px 12px; color: var(--muted); font-weight: 500; font-size: 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+    tr:hover td { background: rgba(255,255,255,.03); }
+    .pr-title-cell { max-width: 380px; }
+    .pr-title-link { color: var(--text); cursor: pointer; text-decoration: none; font-weight: 500; }
+    .pr-title-link:hover { color: var(--accent); }
+    .pr-repo { color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+    /* Badges */
+    .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: 500; white-space: nowrap; }
+    .badge.approved  { background: rgba(63,185,80,.15);  color: var(--green); }
+    .badge.changes   { background: rgba(248,81,73,.15);  color: var(--red); }
+    .badge.pending   { background: rgba(210,153,34,.15); color: var(--yellow); }
+    .badge.none      { background: rgba(139,148,158,.15);color: var(--muted); }
+    .badge.success   { background: rgba(63,185,80,.15);  color: var(--green); }
+    .badge.failure   { background: rgba(248,81,73,.15);  color: var(--red); }
+    .badge.neutral   { background: rgba(139,148,158,.15);color: var(--muted); }
+    .badge.draft     { background: rgba(139,148,158,.15);color: var(--muted); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+    /* PR Detail Drawer */
+    .drawer-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 100; display: none; }
+    .drawer-overlay.open { display: flex; justify-content: flex-end; }
+    .drawer { width: min(900px, 90vw); height: 100vh; background: var(--surface); border-left: 1px solid var(--border); display: flex; flex-direction: column; overflow: hidden; }
+    .drawer-header { padding: 16px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: flex-start; gap: 12px; }
+    .drawer-header .info { flex: 1; min-width: 0; }
+    .drawer-header h2 { font-size: 15px; font-weight: 600; margin-bottom: 4px; word-break: break-word; }
+    .drawer-header .meta { color: var(--muted); font-size: 12px; }
+    .drawer-close { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 20px; padding: 0; line-height: 1; flex-shrink: 0; }
+    .drawer-close:hover { color: var(--text); }
+    .drawer-tabs { display: flex; border-bottom: 1px solid var(--border); padding: 0 20px; }
+    .drawer-tab { padding: 8px 14px; cursor: pointer; color: var(--muted); border-bottom: 2px solid transparent; font-size: 13px; }
+    .drawer-tab.active { color: var(--text); border-bottom-color: var(--accent); }
+    .drawer-body { flex: 1; overflow-y: auto; padding: 20px; }
+    .drawer-section { display: none; }
+    .drawer-section.active { display: block; }
+
+    /* Diff */
+    .diff-file { margin-bottom: 16px; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .diff-file-header { background: var(--bg); padding: 8px 12px; font-family: monospace; font-size: 12px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+    .diff-file-header .additions { color: var(--green); }
+    .diff-file-header .deletions { color: var(--red); }
+    pre.diff { font-family: 'SFMono-Regular', Consolas, monospace; font-size: 12px; line-height: 1.6; overflow-x: auto; margin: 0; padding: 0; }
+    .diff-line { display: block; padding: 0 12px; white-space: pre; }
+    .diff-line.add  { background: rgba(63,185,80,.1);  color: var(--green); }
+    .diff-line.del  { background: rgba(248,81,73,.1);  color: var(--red); }
+    .diff-line.hunk { background: rgba(56,139,253,.08);color: var(--accent); }
+    .diff-line.ctx  { color: var(--muted); }
+    .no-diff { color: var(--muted); font-style: italic; padding: 12px; }
+
+    /* Reviews / Comments */
+    .review-item, .comment-item { border: 1px solid var(--border); border-radius: 6px; margin-bottom: 12px; }
+    .review-header, .comment-header { padding: 8px 12px; background: var(--bg); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); border-radius: 6px 6px 0 0; }
+    .review-header strong, .comment-header strong { color: var(--text); }
+    .review-body, .comment-body { padding: 12px; font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+    .review-state-badge { margin-left: auto; }
+
+    /* Check runs */
+    .checks-container { border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .check-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .check-item:last-child { border-bottom: none; }
+    .check-name { flex: 1; }
+    .check-status { color: var(--muted); font-size: 12px; }
+    .check-link { color: var(--accent); text-decoration: none; font-size: 12px; }
+    .check-link:hover { text-decoration: underline; }
+
+    /* ── Schedule tab in drawer ── */
+    .schedule-drawer-form { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin-top: 8px; }
+    .form-group { margin-bottom: 14px; }
+    label { display: block; margin-bottom: 4px; font-size: 12px; color: var(--muted); font-weight: 500; }
+    input[type="datetime-local"], input[type="number"], select {
+      width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text);
+      padding: 7px 10px; border-radius: 6px; font-size: 13px;
+    }
+    input:focus, select:focus { outline: none; border-color: var(--accent); }
+    .form-row { display: flex; gap: 12px; }
+    .form-row .form-group { flex: 1; }
+    .form-submit { background: var(--accent); color: #fff; border: none; padding: 8px 18px; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; }
+    .form-submit:hover { opacity: .85; }
+    .form-submit:disabled { opacity: .5; cursor: default; }
+
+    /* ── Scheduled Merges panel ── */
+    .sched-panel-layout { display: flex; gap: 24px; height: 100%; min-height: 0; }
+
+    /* Left: PR picker */
+    .sched-pr-picker { width: 380px; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; }
+    .sched-pr-picker h3 { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+    .sched-search { width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text); padding: 7px 10px; border-radius: 6px; font-size: 13px; }
+    .sched-search:focus { outline: none; border-color: var(--accent); }
+    .pr-pick-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; flex: 1; }
+    .pr-pick-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px 14px; cursor: pointer; transition: border-color .15s, background .15s;
+      display: flex; align-items: flex-start; gap: 10px;
+    }
+    .pr-pick-card:hover { border-color: var(--accent); background: rgba(56,139,253,.05); }
+    .pr-pick-card.selected { border-color: var(--accent); background: rgba(56,139,253,.1); }
+    .pr-pick-card.already-scheduled { opacity: .55; cursor: default; }
+    .pr-pick-card.already-scheduled:hover { border-color: var(--border); background: var(--surface); }
+    .pick-check { width: 16px; height: 16px; border: 2px solid var(--border); border-radius: 4px; flex-shrink: 0; margin-top: 2px; display: flex; align-items: center; justify-content: center; }
+    .pr-pick-card.selected .pick-check { background: var(--accent); border-color: var(--accent); }
+    .pick-check-mark { display: none; color: #fff; font-size: 10px; line-height: 1; }
+    .pr-pick-card.selected .pick-check-mark { display: block; }
+    .pick-info { flex: 1; min-width: 0; }
+    .pick-title { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pick-meta { color: var(--muted); font-size: 11px; margin-top: 2px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .pick-already { font-size: 11px; color: var(--yellow); margin-top: 4px; }
+
+    /* Right: Config pane */
+    .sched-config-pane { flex: 1; min-width: 0; }
+    .sched-config-pane .empty-state { color: var(--muted); padding: 40px 0; text-align: center; font-size: 13px; }
+    .sched-config-box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 20px; margin-bottom: 24px; }
+    .sched-config-box h3 { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+    .sched-config-box .selected-pr-meta { color: var(--muted); font-size: 12px; margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+
+    /* Scheduled list (bottom of right pane) */
+    .sched-list-section h3 { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 12px; }
+    .sched-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; }
+    .sched-row-info { flex: 1; min-width: 0; }
+    .sched-row-title { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sched-row-meta { color: var(--muted); font-size: 12px; margin-top: 2px; }
+    .sched-row-status { font-size: 12px; white-space: nowrap; }
+    .status-pending   { color: var(--yellow); }
+    .status-merged    { color: var(--green); }
+    .status-failed    { color: var(--red); }
+    .status-cancelled { color: var(--muted); }
+    .cancel-btn { background: none; border: 1px solid var(--border); color: var(--muted); padding: 3px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; flex-shrink: 0; }
+    .cancel-btn:hover { color: var(--red); border-color: var(--red); }
+  </style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>PRR</h1>
+    <span class="subtitle">GitHub Pull Request Reviewer</span>
+  </header>
+
+  <div class="tabs">
+    <div class="tab active" data-tab="prs">Pull Requests</div>
+    <div class="tab" data-tab="schedules">Schedule Merges</div>
+  </div>
+
+  <div class="content">
+
+    <!-- ── Pull Requests panel ── -->
+    <div class="panel active" id="panel-prs">
+      <div class="toolbar">
+        <button id="refresh-btn">Refresh</button>
+        <span id="pr-count" style="color:var(--muted);font-size:13px;"></span>
+      </div>
+      <div id="pr-error" class="error-msg" style="display:none"></div>
+      <div id="pr-loading" class="loading">Loading pull requests...</div>
+      <div id="pr-table-wrap" style="display:none">
+        <table>
+          <thead>
+            <tr>
+              <th>Pull Request</th>
+              <th>Reviews</th>
+              <th>Checks</th>
+              <th>Updated</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="pr-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ── Schedule Merges panel ── -->
+    <div class="panel" id="panel-schedules">
+      <div class="sched-panel-layout">
+
+        <!-- Left: PR picker -->
+        <div class="sched-pr-picker">
+          <h3>Select Pull Requests</h3>
+          <input class="sched-search" id="sched-search" type="text" placeholder="Filter PRs…" />
+          <div id="sched-pr-loading" class="loading" style="display:none">Loading PRs…</div>
+          <div id="sched-pr-error" class="error-msg" style="display:none"></div>
+          <div class="pr-pick-list" id="pr-pick-list"></div>
+        </div>
+
+        <!-- Right: Config + existing schedules -->
+        <div class="sched-config-pane">
+
+          <!-- Config box (shown when a PR is selected) -->
+          <div id="sched-config-box" class="sched-config-box" style="display:none">
+            <h3 id="sched-config-title">Schedule merge</h3>
+            <div class="selected-pr-meta" id="sched-config-meta"></div>
+
+            <div class="form-row">
+              <div class="form-group">
+                <label>Merge At (your local time)</label>
+                <input type="datetime-local" id="sched-time" />
+              </div>
+              <div class="form-group">
+                <label>Merge Method</label>
+                <select id="sched-method">
+                  <option value="merge">Merge commit</option>
+                  <option value="squash">Squash and merge</option>
+                  <option value="rebase">Rebase and merge</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group">
+                <label>Minimum approvals required</label>
+                <input type="number" id="sched-approvals" value="0" min="0" />
+              </div>
+              <div class="form-group" style="display:flex;align-items:flex-end;padding-bottom:1px">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--text)">
+                  <input type="checkbox" id="sched-checks" style="width:auto" />
+                  Require all CI checks to pass
+                </label>
+              </div>
+            </div>
+
+            <div id="sched-error" class="error-msg" style="display:none"></div>
+            <div id="sched-success" style="display:none;color:var(--green);font-size:13px;margin-bottom:12px;"></div>
+            <button class="form-submit" id="sched-submit">Schedule Merge</button>
+          </div>
+
+          <div id="sched-empty-state" class="sched-config-pane">
+            <div class="empty-state">← Select a pull request to schedule its merge</div>
+          </div>
+
+          <!-- Existing schedules list -->
+          <div class="sched-list-section" id="sched-list-section" style="display:none">
+            <h3>Scheduled Merges</h3>
+            <div id="sched-list-error" class="error-msg" style="display:none"></div>
+            <div id="sched-rows"></div>
+          </div>
+
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ── PR Detail Drawer ── -->
+<div class="drawer-overlay" id="drawer-overlay">
+  <div class="drawer">
+    <div class="drawer-header">
+      <div class="info">
+        <h2 id="drawer-title">Loading…</h2>
+        <div class="meta" id="drawer-meta"></div>
+      </div>
+      <button class="drawer-close" id="drawer-close">&times;</button>
+    </div>
+    <div class="drawer-tabs">
+      <div class="drawer-tab active" data-drawer-tab="diff">Files</div>
+      <div class="drawer-tab" data-drawer-tab="reviews">Reviews</div>
+      <div class="drawer-tab" data-drawer-tab="comments">Comments</div>
+      <div class="drawer-tab" data-drawer-tab="checks">Checks</div>
+    </div>
+    <div class="drawer-body">
+      <div class="drawer-section active" id="drawer-diff"><div class="loading">Loading…</div></div>
+      <div class="drawer-section" id="drawer-reviews"></div>
+      <div class="drawer-section" id="drawer-comments"></div>
+      <div class="drawer-section" id="drawer-checks"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ─── State ────────────────────────────────────────────────────────────────────
+let allPrs = [];           // cached from /api/prs
+let selectedPr = null;     // { owner, repo, number, title, ... }
+let currentPr = null;      // PR open in drawer
+
+// ─── Utilities ────────────────────────────────────────────────────────────────
+function el(id) { return document.getElementById(id); }
+function escapeHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+function timeAgo(iso) {
+  const diff = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (diff < 60) return `${diff}s ago`;
+  if (diff < 3600) return `${Math.floor(diff/60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff/3600)}h ago`;
+  return `${Math.floor(diff/86400)}d ago`;
+}
+function fmtDate(iso) {
+  return new Date(iso).toLocaleString(undefined, {
+    month: 'short', day: 'numeric', year: 'numeric',
+    hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
+  });
+}
+
+function reviewBadge(state) {
+  const map = { approved:['approved','✓ Approved'], changes_requested:['changes','✗ Changes'], pending:['pending','● Review'], none:['none','No reviews'] };
+  const [cls, label] = map[state] || ['none','—'];
+  return `<span class="badge ${cls}"><span class="dot"></span>${label}</span>`;
+}
+function checkBadge(state) {
+  const map = { success:['success','✓ Passing'], failure:['failure','✗ Failing'], pending:['pending','● Running'], neutral:['neutral','— N/A'] };
+  const [cls, label] = map[state] || ['neutral','—'];
+  return `<span class="badge ${cls}">${label}</span>`;
+}
+function conclusionIcon(c, status) {
+  if (status !== 'completed') return '<span style="color:var(--yellow)">●</span>';
+  if (c === 'success') return '<span style="color:var(--green)">✓</span>';
+  if (c === 'failure' || c === 'action_required') return '<span style="color:var(--red)">✗</span>';
+  return '<span style="color:var(--muted)">—</span>';
+}
+function renderDiff(patch) {
+  if (!patch) return `<span class="no-diff">No diff available</span>`;
+  const html = patch.split('\n').map(line => {
+    const esc = line.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    if (line.startsWith('@@')) return `<span class="diff-line hunk">${esc}</span>`;
+    if (line.startsWith('+'))  return `<span class="diff-line add">${esc}</span>`;
+    if (line.startsWith('-'))  return `<span class="diff-line del">${esc}</span>`;
+    return `<span class="diff-line ctx">${esc}</span>`;
+  }).join('');
+  return `<pre class="diff">${html}</pre>`;
+}
+
+// ─── Tab switching ─────────────────────────────────────────────────────────────
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    tab.classList.add('active');
+    el(`panel-${tab.dataset.tab}`).classList.add('active');
+    if (tab.dataset.tab === 'schedules') initScheduleTab();
+  });
+});
+
+// ─── Drawer tab switching ──────────────────────────────────────────────────────
+document.querySelectorAll('.drawer-tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.drawer-tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.drawer-section').forEach(s => s.classList.remove('active'));
+    tab.classList.add('active');
+    el(`drawer-${tab.dataset.drawerTab}`).classList.add('active');
+  });
+});
+
+// ─── Drawer open/close ────────────────────────────────────────────────────────
+function openDrawer() {
+  el('drawer-overlay').classList.add('open');
+  document.body.style.overflow = 'hidden';
+}
+function closeDrawer() {
+  el('drawer-overlay').classList.remove('open');
+  document.body.style.overflow = '';
+  currentPr = null;
+}
+el('drawer-close').addEventListener('click', closeDrawer);
+el('drawer-overlay').addEventListener('click', e => { if (e.target === el('drawer-overlay')) closeDrawer(); });
+
+// ─── PR List (Pull Requests tab) ──────────────────────────────────────────────
+async function loadPrs() {
+  el('pr-loading').style.display = 'block';
+  el('pr-table-wrap').style.display = 'none';
+  el('pr-error').style.display = 'none';
+  try {
+    const res = await fetch('/api/prs');
+    if (!res.ok) throw new Error(await res.text());
+    allPrs = await res.json();
+    renderPrTable(allPrs);
+  } catch (err) {
+    el('pr-error').textContent = `Failed to load PRs: ${err.message}`;
+    el('pr-error').style.display = 'block';
+    el('pr-loading').style.display = 'none';
+  }
+}
+
+function renderPrTable(prs) {
+  el('pr-loading').style.display = 'none';
+  el('pr-count').textContent = `${prs.length} open PR${prs.length !== 1 ? 's' : ''}`;
+  const tbody = el('pr-tbody');
+  tbody.innerHTML = prs.map(pr => `
+    <tr>
+      <td class="pr-title-cell">
+        <div><a class="pr-title-link" href="#"
+          data-owner="${escapeHtml(pr.owner)}"
+          data-repo="${escapeHtml(pr.repo.split('/')[1])}"
+          data-number="${pr.number}"
+        >${escapeHtml(pr.title)}</a></div>
+        <div class="pr-repo">${escapeHtml(pr.repo)} #${pr.number}${pr.isDraft ? ' <span class="badge draft">Draft</span>' : ''}</div>
+      </td>
+      <td>${reviewBadge(pr.reviewState)}</td>
+      <td>${checkBadge(pr.checksStatus)}</td>
+      <td style="color:var(--muted);white-space:nowrap">${timeAgo(pr.updatedAt)}</td>
+      <td><a href="${escapeHtml(pr.url)}" target="_blank" style="color:var(--accent);font-size:12px;text-decoration:none">Open ↗</a></td>
+    </tr>
+  `).join('');
+  el('pr-table-wrap').style.display = 'block';
+
+  tbody.querySelectorAll('.pr-title-link').forEach(a => {
+    a.addEventListener('click', e => {
+      e.preventDefault();
+      openPrDetail(a.dataset.owner, a.dataset.repo, parseInt(a.dataset.number));
+    });
+  });
+}
+
+el('refresh-btn').addEventListener('click', loadPrs);
+
+// ─── PR Detail Drawer ─────────────────────────────────────────────────────────
+async function openPrDetail(owner, repo, number) {
+  el('drawer-title').textContent = 'Loading…';
+  el('drawer-meta').textContent = '';
+  el('drawer-diff').innerHTML = '<div class="loading">Loading…</div>';
+  el('drawer-reviews').innerHTML = '';
+  el('drawer-comments').innerHTML = '';
+  el('drawer-checks').innerHTML = '';
+  document.querySelectorAll('.drawer-tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.drawer-section').forEach(s => s.classList.remove('active'));
+  document.querySelector('.drawer-tab[data-drawer-tab="diff"]').classList.add('active');
+  el('drawer-diff').classList.add('active');
+  openDrawer();
+
+  try {
+    const res = await fetch(`/api/prs/${owner}/${repo}/${number}`);
+    if (!res.ok) throw new Error(await res.text());
+    const pr = await res.json();
+    currentPr = pr;
+    renderDrawer(pr);
+  } catch (err) {
+    el('drawer-title').textContent = 'Error';
+    el('drawer-diff').innerHTML = `<div class="error-msg">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderDrawer(pr) {
+  el('drawer-title').textContent = pr.title;
+  el('drawer-meta').innerHTML = `
+    <strong>${escapeHtml(pr.owner)}/${escapeHtml(pr.repo)}</strong> #${pr.number} &nbsp;·&nbsp;
+    ${escapeHtml(pr.headBranch)} → ${escapeHtml(pr.baseBranch)} &nbsp;·&nbsp;
+    by <strong>${escapeHtml(pr.author)}</strong> &nbsp;·&nbsp;
+    ${pr.approvalCount} approval${pr.approvalCount !== 1 ? 's' : ''} &nbsp;·&nbsp;
+    <a href="${escapeHtml(pr.url)}" target="_blank" style="color:var(--accent)">View on GitHub ↗</a>
+  `;
+
+  el('drawer-diff').innerHTML = pr.files.length === 0
+    ? '<div class="no-diff">No files changed.</div>'
+    : pr.files.map(f => `
+        <div class="diff-file">
+          <div class="diff-file-header">
+            <span>${escapeHtml(f.filename)} <span style="color:var(--muted)">(${f.status})</span></span>
+            <span><span class="additions">+${f.additions}</span> <span style="color:var(--muted)">/</span> <span class="deletions">-${f.deletions}</span></span>
+          </div>
+          ${renderDiff(f.patch)}
+        </div>`).join('');
+
+  const reviews = pr.reviews.filter(r => r.state !== 'COMMENTED');
+  el('drawer-reviews').innerHTML = reviews.length === 0
+    ? '<div class="loading" style="text-align:left">No reviews yet.</div>'
+    : reviews.map(r => `
+        <div class="review-item">
+          <div class="review-header">
+            <strong>${escapeHtml(r.user)}</strong>
+            <span>${fmtDate(r.submittedAt)}</span>
+            <span class="review-state-badge">${reviewBadge(r.state==='APPROVED'?'approved':r.state==='CHANGES_REQUESTED'?'changes_requested':'pending')}</span>
+          </div>
+          ${r.body ? `<div class="review-body">${escapeHtml(r.body)}</div>` : ''}
+        </div>`).join('');
+
+  el('drawer-comments').innerHTML = pr.comments.length === 0
+    ? '<div class="loading" style="text-align:left">No comments yet.</div>'
+    : pr.comments.map(c => `
+        <div class="comment-item">
+          <div class="comment-header">
+            <strong>${escapeHtml(c.user)}</strong>
+            <span>${fmtDate(c.createdAt)}</span>
+            ${c.path ? `<span style="font-family:monospace">${escapeHtml(c.path)}${c.line?':'+c.line:''}</span>` : ''}
+          </div>
+          <div class="comment-body">${escapeHtml(c.body)}</div>
+        </div>`).join('');
+
+  el('drawer-checks').innerHTML = pr.checkRuns.length === 0
+    ? '<div class="loading" style="text-align:left">No check runs found.</div>'
+    : `<div class="checks-container">${pr.checkRuns.map(c => `
+        <div class="check-item">
+          ${conclusionIcon(c.conclusion, c.status)}
+          <span class="check-name">${escapeHtml(c.name)}</span>
+          <span class="check-status">${c.status}${c.conclusion?' · '+c.conclusion:''}</span>
+          ${c.url?`<a class="check-link" href="${escapeHtml(c.url)}" target="_blank">Details ↗</a>`:''}
+        </div>`).join('')}</div>`;
+}
+
+// ─── Schedule tab ─────────────────────────────────────────────────────────────
+let scheduleTabInited = false;
+
+async function initScheduleTab() {
+  // Always reload schedules list; only load PRs once
+  loadScheduleList();
+  if (scheduleTabInited && allPrs.length > 0) {
+    renderPickList(allPrs);
+    return;
+  }
+  scheduleTabInited = true;
+
+  if (allPrs.length === 0) {
+    el('sched-pr-loading').style.display = 'block';
+    el('sched-pr-error').style.display = 'none';
+    try {
+      const res = await fetch('/api/prs');
+      if (!res.ok) throw new Error(await res.text());
+      allPrs = await res.json();
+      // Also update the PR tab if it hasn't loaded
+      renderPrTable(allPrs);
+    } catch (err) {
+      el('sched-pr-error').textContent = `Failed to load PRs: ${err.message}`;
+      el('sched-pr-error').style.display = 'block';
+    } finally {
+      el('sched-pr-loading').style.display = 'none';
+    }
+  }
+  renderPickList(allPrs);
+}
+
+function renderPickList(prs, filter = '') {
+  const list = el('pr-pick-list');
+  const filtered = filter
+    ? prs.filter(p => (p.title + p.repo).toLowerCase().includes(filter.toLowerCase()))
+    : prs;
+
+  if (filtered.length === 0) {
+    list.innerHTML = `<div style="color:var(--muted);font-size:13px;padding:12px 0">No matching PRs.</div>`;
+    return;
+  }
+
+  list.innerHTML = filtered.map(pr => {
+    const isSelected = selectedPr && selectedPr.owner === pr.owner && selectedPr.number === pr.number;
+    return `
+      <div class="pr-pick-card ${isSelected ? 'selected' : ''}"
+        data-owner="${escapeHtml(pr.owner)}"
+        data-repo="${escapeHtml(pr.repo.split('/')[1])}"
+        data-number="${pr.number}"
+        data-title="${escapeHtml(pr.title)}"
+        data-url="${escapeHtml(pr.url)}"
+      >
+        <div class="pick-check"><span class="pick-check-mark">✓</span></div>
+        <div class="pick-info">
+          <div class="pick-title" title="${escapeHtml(pr.title)}">${escapeHtml(pr.title)}</div>
+          <div class="pick-meta">
+            <span>${escapeHtml(pr.repo)} #${pr.number}</span>
+            ${reviewBadge(pr.reviewState)}
+            ${checkBadge(pr.checksStatus)}
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+
+  list.querySelectorAll('.pr-pick-card').forEach(card => {
+    card.addEventListener('click', () => selectPr(card));
+  });
+}
+
+function selectPr(card) {
+  const owner = card.dataset.owner;
+  const repo = card.dataset.repo;
+  const number = parseInt(card.dataset.number);
+
+  // Toggle off if already selected
+  if (selectedPr && selectedPr.owner === owner && selectedPr.number === number) {
+    selectedPr = null;
+    renderPickList(allPrs, el('sched-search').value);
+    showConfigBox(false);
+    return;
+  }
+
+  selectedPr = { owner, repo, number, title: card.dataset.title, url: card.dataset.url };
+  renderPickList(allPrs, el('sched-search').value);
+  showConfigBox(true);
+}
+
+function showConfigBox(show) {
+  el('sched-config-box').style.display = show ? 'block' : 'none';
+  el('sched-empty-state').style.display = show ? 'none' : 'block';
+
+  if (show && selectedPr) {
+    el('sched-config-title').textContent = `Schedule merge for #${selectedPr.number}`;
+    el('sched-config-meta').innerHTML =
+      `<strong>${escapeHtml(selectedPr.owner)}/${escapeHtml(selectedPr.repo)}</strong> — ${escapeHtml(selectedPr.title)} &nbsp;·&nbsp;
+       <a href="${escapeHtml(selectedPr.url)}" target="_blank" style="color:var(--accent)">View on GitHub ↗</a>`;
+    el('sched-error').style.display = 'none';
+    el('sched-success').style.display = 'none';
+  }
+}
+
+el('sched-search').addEventListener('input', () => {
+  renderPickList(allPrs, el('sched-search').value);
+});
+
+// ─── Submit schedule ──────────────────────────────────────────────────────────
+el('sched-submit').addEventListener('click', async () => {
+  if (!selectedPr) return;
+  el('sched-error').style.display = 'none';
+  el('sched-success').style.display = 'none';
+
+  const timeVal = el('sched-time').value;
+  if (!timeVal) {
+    el('sched-error').textContent = 'Please select a merge time.';
+    el('sched-error').style.display = 'block';
+    return;
+  }
+  const mergeAt = new Date(timeVal).toISOString();
+  if (new Date(mergeAt) <= new Date()) {
+    el('sched-error').textContent = 'Merge time must be in the future.';
+    el('sched-error').style.display = 'block';
+    return;
+  }
+
+  const btn = el('sched-submit');
+  btn.disabled = true;
+  btn.textContent = 'Scheduling…';
+
+  try {
+    const res = await fetch('/api/schedules', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        owner: selectedPr.owner,
+        repo: selectedPr.repo,
+        prNumber: selectedPr.number,
+        mergeAt,
+        mergeMethod: el('sched-method').value,
+        minApprovals: Math.max(0, parseInt(el('sched-approvals').value) || 0),
+        requireAllChecks: el('sched-checks').checked,
+      }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ error: res.statusText }));
+      throw new Error(typeof body.error === 'string' ? body.error : JSON.stringify(body.error));
+    }
+    el('sched-success').textContent = `Merge scheduled for ${fmtDate(mergeAt)}. Run \`prr daemon\` to activate auto-merging.`;
+    el('sched-success').style.display = 'block';
+    // Deselect and refresh list
+    selectedPr = null;
+    showConfigBox(false);
+    renderPickList(allPrs, el('sched-search').value);
+    loadScheduleList();
+  } catch (err) {
+    el('sched-error').textContent = `Error: ${err.message}`;
+    el('sched-error').style.display = 'block';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Schedule Merge';
+  }
+});
+
+// ─── Scheduled list ───────────────────────────────────────────────────────────
+async function loadScheduleList() {
+  try {
+    const res = await fetch('/api/schedules');
+    if (!res.ok) throw new Error(await res.text());
+    const schedules = await res.json();
+    renderScheduleList(schedules);
+  } catch (err) {
+    el('sched-list-error').textContent = `Failed to load schedules: ${err.message}`;
+    el('sched-list-error').style.display = 'block';
+  }
+}
+
+function renderScheduleList(schedules) {
+  const section = el('sched-list-section');
+  const rows = el('sched-rows');
+
+  if (schedules.length === 0) {
+    section.style.display = 'none';
+    return;
+  }
+  section.style.display = 'block';
+
+  rows.innerHTML = schedules.map(s => `
+    <div class="sched-row">
+      <div class="sched-row-info">
+        <div class="sched-row-title">${escapeHtml(s.owner)}/${escapeHtml(s.repo)} #${s.prNumber}</div>
+        <div class="sched-row-meta">
+          Merge at ${fmtDate(s.mergeAt)} &nbsp;·&nbsp; ${escapeHtml(s.mergeMethod)} &nbsp;·&nbsp;
+          ${s.minApprovals} approval${s.minApprovals !== 1 ? 's' : ''}${s.requireAllChecks ? ' + CI' : ''}
+          ${s.failureReason ? `<span style="color:var(--red)"> · ${escapeHtml(s.failureReason)}</span>` : ''}
+        </div>
+      </div>
+      <span class="sched-row-status status-${s.status}">${s.status}</span>
+      ${s.status === 'pending' ? `<button class="cancel-btn" data-id="${s.id}">Cancel</button>` : ''}
+    </div>
+  `).join('');
+
+  rows.querySelectorAll('.cancel-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try {
+        const res = await fetch(`/api/schedules/${btn.dataset.id}`, { method: 'DELETE' });
+        if (!res.ok) throw new Error(await res.text());
+        loadScheduleList();
+      } catch (err) {
+        el('sched-list-error').textContent = `Failed to cancel: ${err.message}`;
+        el('sched-list-error').style.display = 'block';
+      }
+    });
+  });
+}
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+loadPrs();
+</script>
+</body>
+</html>
